@@ -70,10 +70,10 @@ export interface Config {
 export function loadConfig(): Config {
   return {
     port: process.env.PORT ?? 3001,
-    // Dual-stack ('::') by default so the dashboard is reachable over both IPv4
-    // and IPv6 (e.g. IPv6-enabled Docker networks — #180). Hosts with IPv6
-    // disabled fall back to IPv4-only below; HOST overrides the default outright.
-    host: process.env.HOST ?? '::',
+    // Render's web-service ingress is IPv4-only, so bind IPv4 there even when
+    // the host OS can open an IPv6 wildcard socket. Keep the dual-stack local
+    // default for other installs; HOST always overrides either choice.
+    host: process.env.HOST ?? (process.env.RENDER ? '0.0.0.0' : '::'),
     dbPath: process.env.FREEAPI_DB_PATH?.trim() || null,
     dashboardOrigins: (process.env.DASHBOARD_ORIGINS ?? '')
       .split(',')

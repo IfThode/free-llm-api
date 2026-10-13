@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { loadConfig } from '../../lib/config.js';
 
-const ENV_KEYS = ['PORT', 'HOST', 'FREEAPI_DB_PATH', 'DASHBOARD_ORIGINS', 'CLIENT_DIST', 'PROXY_RATE_LIMIT_RPM', 'NODE_ENV', 'TRUST_PROXY'];
+const ENV_KEYS = ['PORT', 'HOST', 'RENDER', 'FREEAPI_DB_PATH', 'DASHBOARD_ORIGINS', 'CLIENT_DIST', 'PROXY_RATE_LIMIT_RPM', 'NODE_ENV', 'TRUST_PROXY'];
 
 afterEach(() => {
   ENV_KEYS.forEach(k => delete process.env[k]);
@@ -25,6 +25,17 @@ describe('loadConfig', () => {
     const cfg = loadConfig();
     expect(cfg.port).toBe('8080');
     expect(cfg.host).toBe('0.0.0.0');
+  });
+
+  it('binds IPv4 by default on Render', () => {
+    process.env.RENDER = 'true';
+    expect(loadConfig().host).toBe('0.0.0.0');
+  });
+
+  it('lets HOST override the Render bind default', () => {
+    process.env.RENDER = 'true';
+    process.env.HOST = '127.0.0.1';
+    expect(loadConfig().host).toBe('127.0.0.1');
   });
 
   it('parses DASHBOARD_ORIGINS as a comma-separated list', () => {

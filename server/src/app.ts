@@ -325,6 +325,26 @@ export function createApp(config?: Config) {
   // instead of index.html.
   app.use(statusRouter);
 
+  // Keep misspelled or unsupported API URLs machine-readable. Without this
+  // guard, unknown /v1 and /api paths fall through to Express's default HTML
+  // 404 (or the dashboard SPA fallback for some paths), which callers often
+  // misdiagnose as an upstream/proxy failure.
+  app.use((req, res, next) => {
+    const apiPrefixes = ['/api', '/v1', '/v1beta', '/mcp', '/livez', '/readyz'];
+    const isApiPath = apiPrefixes.some(prefix => req.path === prefix || req.path.startsWith(`${prefix}/`));
+    if (!isApiPath) {
+      next();
+      return;
+    }
+    res.status(404).json({
+      error: {
+        message: `Unknown API route: ${req.method} ${req.path}`,
+        type: 'not_found_error',
+        code: 'route_not_found',
+      },
+    });
+  });
+
   // Error handler (for API routes)
   app.use(errorHandler);
 

@@ -82,4 +82,13 @@ describe('Proxy authentication and CORS', () => {
     expect(status).toBe(200);
     expect(headers.get('access-control-allow-origin')).toBe('http://localhost:5173');
   });
+
+  it('returns JSON for unknown API routes instead of an HTML 404', async () => {
+    const { status, body, headers } = await request(app, 'GET', '/v1/not-a-real-endpoint');
+
+    expect(status).toBe(404);
+    expect(headers.get('content-type')).toMatch(/application\/json/);
+    expect(body.error.type).toBe('not_found_error');
+    expect(body.error.code).toBe('route_not_found');
+  });
 });
