@@ -261,9 +261,15 @@ export default function PlaygroundPage() {
   // a stream that started before the row existed still has to save into it.
   const conversationIdRef = useRef<number | null>(null)
   const titleRef = useRef('')
+  // An async create/load from the previous chat must never become the active
+  // chat after the user has switched to another one.
+  const conversationContextRef = useRef(0)
   // Memoised create, so two saves racing at the start of a conversation (a
   // fast first answer and a quick second question) cannot mint two rows.
-  const createRef = useRef<Promise<number | null> | null>(null)
+  const createRef = useRef<{ context: number; promise: Promise<number | null> } | null>(null)
+  // PUTs for one transcript are serialized so a slower earlier save cannot
+  // overwrite a newer exchange.
+  const conversationSaveQueuesRef = useRef(new Map<number, Promise<void>>())
 
   const { data: conversations = [] } = useQuery<ConversationSummary[]>({
     queryKey: ['playground-conversations'],
@@ -435,7 +441,8 @@ export default function PlaygroundPage() {
 
   // Adopt a conversation the server just handed back as the one this page is
   // writing to, and remember it for the next reload.
-  const adoptConversation = (id: number, title: string) => {
+  const adoptConversation = (id: number, title: string, context = conversationContextRef.current) => {
+    if (context !== conversationContextRef.current) return
     conversationIdRef.current = id
     titleRef.current = title
     setConversationId(id)
@@ -443,65 +450,94 @@ export default function PlaygroundPage() {
   }
 
   // The id to save into, creating the row on the first message. Returns null
-  // when the create failed — saving is best-effort, never something that costs
-  // you the answer on screen.
-  const conversationIdFor = (msgs: ChatMessage[]): Promise<number | null> => {
-    if (conversationIdRef.current !== null) return Promise.resolve(conversationIdRef.current)
-    if (!createRef.current) {
-      createRef.current = createConversation({
-        title: autoTitle(msgs),
-        messages: toStoredMessages(msgs),
-        model: selectedModel,
-        systemPrompt: systemPrompt.trim() || null,
-      })
-        .then(created => {
-          adoptConversation(created.id, created.title)
-          refreshConversations()
-          return created.id
-        })
-        .catch(err => {
-          // Let the next completed exchange try again rather than wedging the
-          // page on one bad request.
-          createRef.current = null
-          console.error('[playground] could not create the conversation', err)
-          return null
-        })
+  // when the create failed — chat generation still proceeds so history storage
+  // never blocks an answer.
+  const conversationIdFor = (
+    msgs: ChatMessage[],
+    context = conversationContextRef.current,
+    model = selectedModel,
+    prompt = systemPrompt.trim() || null,
+  ): Promise<number | null> => {
+    if (context === conversationContextRef.current && conversationIdRef.current !== null) {
+      return Promise.resolve(conversationIdRef.current)
     }
-    return createRef.current
+    if (createRef.current?.context === context) return createRef.current.promise
+
+    const promise = createConversation({
+      title: autoTitle(msgs),
+      messages: toStoredMessages(msgs),
+      model,
+      systemPrompt: prompt,
+    })
+      .then(created => {
+        adoptConversation(created.id, created.title, context)
+        refreshConversations()
+        return created.id
+      })
+      .catch(err => {
+        // Let the next completed exchange try again rather than wedging the
+        // page on one bad request.
+        if (createRef.current?.context === context) createRef.current = null
+        console.error('[playground] could not create the conversation', err)
+        return null
+      })
+    createRef.current = { context, promise }
+    return promise
   }
 
   // Save the whole conversation — transcript, title, model, system prompt — in
-  // one PUT. Called when a response FINISHES (never per delta) and on
-  // rename/clear. A failure is logged and dropped: the transcript on screen is
-  // the source of truth, and the next exchange saves it again.
-  const persistConversation = async (msgs: ChatMessage[]) => {
-    const id = await conversationIdFor(msgs)
-    if (id === null) return
-    try {
+  // one PUT. Called when a response finishes (never per delta) and when the
+  // current transcript is left. A failure is reported; the next exchange can
+  // retry the latest transcript.
+  const persistConversation = async (msgs: ChatMessage[], context = conversationContextRef.current) => {
+    if (context !== conversationContextRef.current) return
+    const activeId = conversationIdRef.current
+    const model = selectedModel
+    const prompt = systemPrompt.trim() || null
+    const title = titleRef.current || autoTitle(msgs)
+    const id = activeId ?? await conversationIdFor(msgs, context, model, prompt)
+    if (id === null) {
+      toast.error(t('playgroundSessions.saveFailed'))
+      return
+    }
+
+    const previous = conversationSaveQueuesRef.current.get(id) ?? Promise.resolve()
+    const save = previous.catch(() => undefined).then(async () => {
       const saved = await updateConversation(id, {
-        // Auto-title once, from the opening question; a rename makes the title
-        // non-empty for good, so it is never recomputed over.
-        title: titleRef.current || autoTitle(msgs),
+        title,
         messages: toStoredMessages(msgs),
-        model: selectedModel,
-        systemPrompt: systemPrompt.trim() || null,
+        model,
+        systemPrompt: prompt,
       })
-      if (conversationIdRef.current === id) titleRef.current = saved.title
+      if (context === conversationContextRef.current && conversationIdRef.current === id) {
+        titleRef.current = saved.title
+      }
       refreshConversations()
+    })
+    conversationSaveQueuesRef.current.set(id, save)
+    try {
+      await save
     } catch (err) {
       console.error('[playground] could not save the conversation', err)
+      toast.error(t('playgroundSessions.saveFailed'))
+    } finally {
+      if (conversationSaveQueuesRef.current.get(id) === save) {
+        conversationSaveQueuesRef.current.delete(id)
+      }
     }
   }
 
   // Drop everything tied to the current conversation. Shared by "new
   // conversation", "clear", and a stored id that no longer exists.
   const resetConversationState = () => {
+    conversationContextRef.current += 1
     abortRef.current?.abort()
     abortRef.current = null
     conversationIdRef.current = null
     titleRef.current = ''
     createRef.current = null
     setConversationId(null)
+    setLoading(false)
     writeActiveConversationId(null)
     setMessages([])
     setAttachments([])
@@ -518,15 +554,17 @@ export default function PlaygroundPage() {
   // Switch to a saved conversation: transcript, model and system prompt all
   // come back, so you land exactly where you left it.
   const openConversation = async (id: number) => {
+    const context = ++conversationContextRef.current
     abortRef.current?.abort()
     abortRef.current = null
+    setLoading(false)
     const conversation = await getConversation(id)
-    createRef.current = null
+    if (context !== conversationContextRef.current) return
     setMessages(conversation.messages)
     setAttachments([])
     pickModel(conversation.model ?? 'auto')
     updateSystemPrompt(conversation.systemPrompt ?? '')
-    adoptConversation(conversation.id, conversation.title)
+    adoptConversation(conversation.id, conversation.title, context)
     followRef.current = true
     inputRef.current?.focus()
   }
@@ -611,6 +649,7 @@ export default function PlaygroundPage() {
     stream: ReadableStream<Uint8Array>,
     baseMessages: ChatMessage[],
     start: number,
+    context: number,
     searchSources?: Array<{ title: string; url: string; snippet?: string }>,
   ) => {
     const reader = stream.getReader()
@@ -634,7 +673,7 @@ export default function PlaygroundPage() {
           searchSources,
         },
       }]
-      setMessages(next)
+      if (context === conversationContextRef.current) setMessages(next)
       return next
     }
     flush(true)
@@ -669,7 +708,7 @@ export default function PlaygroundPage() {
       }
     }
     // The exchange is complete: one save, here, never per delta.
-    await persistConversation(flush(false))
+    if (context === conversationContextRef.current) await persistConversation(flush(false), context)
   }
 
   // Read a plain (non-fusion) OpenAI chat stream, filling the assistant bubble
@@ -681,6 +720,7 @@ export default function PlaygroundPage() {
     stream: ReadableStream<Uint8Array>,
     baseMessages: ChatMessage[],
     start: number,
+    context: number,
     routedVia: string | null,
     fallbackAttempts: string | null,
     searchSources?: Array<{ title: string; url: string; snippet?: string }>,
@@ -714,7 +754,7 @@ export default function PlaygroundPage() {
         })
       }
       if (failure !== null) next.push({ role: 'assistant', isError: true, content: failure })
-      setMessages(next)
+      if (context === conversationContextRef.current) setMessages(next)
       return next
     }
 
@@ -724,7 +764,7 @@ export default function PlaygroundPage() {
       onError: message => { failure = message; flush(true) },
     })
     // The exchange is complete: one save, here, never per delta.
-    await persistConversation(flush(false))
+    if (context === conversationContextRef.current) await persistConversation(flush(false), context)
   }
 
   // Stage dropped/pasted/picked files. Every rejection is reported by name so a
@@ -785,6 +825,7 @@ export default function PlaygroundPage() {
       ...(pendingImages.length > 0 ? { images: pendingImages } : {}),
     }
     const newMessages = [...messages, userMsg]
+    const sendContext = conversationContextRef.current
     // Your own message always brings the transcript back down, however far up
     // you had scrolled to read.
     followRef.current = true
@@ -794,13 +835,19 @@ export default function PlaygroundPage() {
     setLoading(true)
     inputRef.current?.focus()
 
-    // The server row is born HERE — with the first message, not on arrival at
-    // the page — so a visit that sends nothing leaves no trace in the sidebar.
-    // Not awaited: the create runs alongside the completion, and every save
-    // below waits on the same memoised promise.
-    void conversationIdFor(newMessages)
+    // The server row is born with the first message, not on page arrival, so a
+    // visit that sends nothing leaves no trace in history. Wait for that write
+    // before starting model generation so the question survives interruptions.
+    const openingSave = conversationIdFor(
+      newMessages,
+      sendContext,
+      selectedModel,
+      systemPrompt.trim() || null,
+    )
 
     try {
+      await openingSave
+      if (sendContext !== conversationContextRef.current) return
       let searchSources: Array<{ title: string; url: string; snippet?: string }> | undefined = undefined
       if (webSearchEnabled && text) {
         try {
@@ -814,6 +861,7 @@ export default function PlaygroundPage() {
           console.error('[playground] web search query failed:', searchErr)
         }
       }
+      if (sendContext !== conversationContextRef.current) return
 
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       if (keyData?.apiKey) headers['Authorization'] = `Bearer ${keyData.apiKey}`
@@ -858,6 +906,7 @@ export default function PlaygroundPage() {
         body: JSON.stringify(body),
         signal: controller.signal,
       })
+      if (sendContext !== conversationContextRef.current) return
 
       const latency = Date.now() - start
       const routedVia = res.headers.get('X-Routed-Via')
@@ -865,6 +914,7 @@ export default function PlaygroundPage() {
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: { message: `HTTP ${res.status}` } }))
+        if (sendContext !== conversationContextRef.current) return
         // A refused request still ends an exchange, and the question that
         // provoked it is worth keeping — save the error bubble along with it.
         const failed: ChatMessage[] = [...newMessages, {
@@ -873,12 +923,12 @@ export default function PlaygroundPage() {
           content: err.error?.message ?? t('common.unknownError'),
         }]
         setMessages(failed)
-        await persistConversation(failed)
+        await persistConversation(failed, sendContext)
         return
       }
 
       if (isFusion && res.body) {
-        await streamFusion(res.body, newMessages, start, searchSources)
+        await streamFusion(res.body, newMessages, start, sendContext, searchSources)
         return
       }
 
@@ -887,11 +937,12 @@ export default function PlaygroundPage() {
       // fall back to the buffered path rather than trusting that: a proxy in
       // front of us, or a future non-streaming route, can still hand back JSON.
       if (!isFusion && res.body && (res.headers.get('Content-Type') ?? '').includes('text/event-stream')) {
-        await streamChat(res.body, newMessages, start, routedVia, fallbackAttempts, searchSources)
+        await streamChat(res.body, newMessages, start, sendContext, routedVia, fallbackAttempts, searchSources)
         return
       }
 
       const data = await res.json()
+      if (sendContext !== conversationContextRef.current) return
       const content = data.choices?.[0]?.message?.content ?? JSON.stringify(data, null, 2)
       const via = data._routed_via ?? (routedVia ? {
         platform: routedVia.split('/')[0],
@@ -918,23 +969,27 @@ export default function PlaygroundPage() {
           searchSources,
         },
       }]
-      setMessages(answered)
-      await persistConversation(answered)
+      if (sendContext === conversationContextRef.current) {
+        setMessages(answered)
+        await persistConversation(answered, sendContext)
+      }
     } catch (err: any) {
       // Clearing the chat (or leaving the page) aborts the stream on purpose —
       // that is not a failure to report, and the transcript it belonged to is
       // already gone.
-      if (err?.name === 'AbortError') return
+      if (err?.name === 'AbortError' || sendContext !== conversationContextRef.current) return
       const failed: ChatMessage[] = [...newMessages, {
         role: 'assistant',
         isError: true,
         content: err.message,
       }]
       setMessages(failed)
-      await persistConversation(failed)
+      await persistConversation(failed, sendContext)
     } finally {
-      setLoading(false)
-      setTimeout(() => inputRef.current?.focus(), 0)
+      if (sendContext === conversationContextRef.current) {
+        setLoading(false)
+        setTimeout(() => inputRef.current?.focus(), 0)
+      }
     }
   }
 

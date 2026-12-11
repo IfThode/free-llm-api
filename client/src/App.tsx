@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, NavLink, Link, useLocation, useNavigate } from 'react-router-dom'
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { ChevronDown, KeyRound, LogOut, Menu, MoreHorizontal, Search, Settings, Sparkles, Sun, Moon } from 'lucide-react'
+import { ChevronDown, KeyRound, LockKeyhole, LogOut, Menu, MoreHorizontal, Search, Settings, Sparkles, Sun, Moon } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -267,6 +267,21 @@ function AccountMenuItems({
   )
 }
 
+function LockSessionButton({ label }: { label: string }) {
+  if (isDesktopApp) return null
+  return (
+    <button
+      type="button"
+      onClick={() => logout()}
+      aria-label={label}
+      title={label}
+      className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
+    >
+      <LockKeyhole className="size-3.5" />
+    </button>
+  )
+}
+
 function Navbar() {
   const { t } = useI18n()
   const location = useLocation()
@@ -341,6 +356,7 @@ function Navbar() {
             </button>
             <ThemeToggle />
             <GitHubLink />
+            <LockSessionButton label={t('nav.lockSession')} />
             <DropdownMenu>
               <DropdownMenuTrigger
                 className={buttonVariants({ variant: 'ghost', size: 'icon' })}
@@ -367,6 +383,7 @@ function Navbar() {
           <div className="ms-auto flex items-center gap-1 md:hidden">
             <ThemeToggle />
             <GitHubLink />
+            <LockSessionButton label={t('nav.lockSession')} />
             <DropdownMenu>
               <DropdownMenuTrigger
                 className={buttonVariants({ variant: 'ghost', size: 'icon' })}
