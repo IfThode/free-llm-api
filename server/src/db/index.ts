@@ -7,6 +7,7 @@ import { runMigrationsSync } from './migrate/runner.js';
 import { initEncryptionKey, isEncryptionKeyInitialized } from '../lib/crypto.js';
 import { restrictAllToOwner, restrictDirToOwner } from '../lib/file-permissions.js';
 import { nodeSqliteFactory } from './node-sqlite.js';
+import { pgDbFactory } from './pg-adapter.js';
 import type { Db, DbFactory } from './types.js';
 
 export type { Db, DbFactory } from './types.js';
@@ -26,6 +27,15 @@ export function getDb(): Db {
 
 export function getDefaultDbPath(): string {
   return process.env.FREEAPI_DB_PATH?.trim() || DB_PATH;
+}
+
+export function getDatabaseUrl(): string | undefined {
+  const url = process.env.DATABASE_URL?.trim();
+  return url ? url : undefined;
+}
+
+export function isPostgresDb(database: Db = db): boolean {
+  return database?.name === 'postgresql';
 }
 
 /** Default factory: opens a better-sqlite3 connection at the given path. */
@@ -56,6 +66,13 @@ export function connectDb(
     factory?: DbFactory;
   },
 ): Db {
+  const databaseUrl = !dbPath ? getDatabaseUrl() : undefined;
+  if (databaseUrl && !opts?.factory) {
+    db = pgDbFactory(databaseUrl);
+    console.log('Database initialized (PostgreSQL)');
+    return db;
+  }
+
   const resolvedPath = dbPath ?? getDefaultDbPath();
   const isMemory = resolvedPath === ':memory:';
   const ensureDir = opts?.ensureDir ?? true;

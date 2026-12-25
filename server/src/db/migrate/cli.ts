@@ -192,11 +192,12 @@ function dropAllUserTables(db: Db): void {
      ORDER BY name ASC
   `).all() as { name: string }[];
 
+  const isPg = db.name === 'postgresql';
   db.pragma('foreign_keys = OFF');
   try {
     const dropTables = db.transaction(() => {
       for (const { name } of tables) {
-        db.exec(`DROP TABLE IF EXISTS ${quoteIdentifier(name)}`);
+        db.exec(`DROP TABLE IF EXISTS ${quoteIdentifier(name)}${isPg ? ' CASCADE' : ''}`);
       }
     });
     dropTables();

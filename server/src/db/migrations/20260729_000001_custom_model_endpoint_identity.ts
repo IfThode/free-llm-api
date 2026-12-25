@@ -117,12 +117,20 @@ function rebuildModels(db: Db, extraColumns: string, copiedColumns: string, uniq
 }
 
 export function up(db: Db): void {
-  rebuildModels(
-    db,
-    `,\n      endpoint_scope TEXT NOT NULL DEFAULT ''`,
-    CARRIED_COLUMNS,
-    'UNIQUE(platform, model_id, endpoint_scope)',
-  );
+  if (db.name === 'postgresql') {
+    db.exec(`
+      ALTER TABLE models ADD COLUMN IF NOT EXISTS endpoint_scope TEXT NOT NULL DEFAULT '';
+      ALTER TABLE models DROP CONSTRAINT IF EXISTS models_platform_model_id_key;
+      ALTER TABLE models ADD CONSTRAINT models_platform_model_id_endpoint_scope_key UNIQUE (platform, model_id, endpoint_scope);
+    `);
+  } else {
+    rebuildModels(
+      db,
+      `,\n      endpoint_scope TEXT NOT NULL DEFAULT ''`,
+      CARRIED_COLUMNS,
+      'UNIQUE(platform, model_id, endpoint_scope)',
+    );
+  }
 
   // Backfill: a custom row's scope is the base_url of the key it is bound to.
   // Rows whose key is gone (or that predate per-endpoint binding) keep '' —
@@ -161,5 +169,13 @@ export function down(db: Db): void {
   }
 
   db.exec('DROP INDEX IF EXISTS idx_models_endpoint_scope;');
-  rebuildModels(db, '', CARRIED_COLUMNS, 'UNIQUE(platform, model_id)');
+  if (db.name === 'postgresql') {
+    db.exec(`
+      ALTER TABLE models DROP CONSTRAINT IF EXISTS models_platform_model_id_endpoint_scope_key;
+      ALTER TABLE models DROP COLUMN IF EXISTS endpoint_scope;
+      ALTER TABLE models ADD CONSTRAINT models_platform_model_id_key UNIQUE (platform, model_id);
+    `);
+  } else {
+    rebuildModels(db, '', CARRIED_COLUMNS, 'UNIQUE(platform, model_id)');
+  }
 }
