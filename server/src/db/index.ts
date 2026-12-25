@@ -66,8 +66,12 @@ export function connectDb(
     factory?: DbFactory;
   },
 ): Db {
-  const databaseUrl = !dbPath ? getDatabaseUrl() : undefined;
-  if (databaseUrl && !opts?.factory) {
+  const envDbPath = process.env.FREEAPI_DB_PATH?.trim();
+  const databaseUrl =
+    !opts?.factory && (!dbPath || dbPath === envDbPath)
+      ? getDatabaseUrl()
+      : undefined;
+  if (databaseUrl) {
     db = pgDbFactory(databaseUrl);
     console.log('Database initialized (PostgreSQL)');
     return db;
