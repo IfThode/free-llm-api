@@ -1,0 +1,56 @@
+services:
+  - type: web
+    name: freellmapi-api
+    runtime: docker
+    plan: 0.5c-512mb
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/ping
+    disk:
+      name: freellmapi-data
+      mountPath: /app/server/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: FREEAPI_DB_PATH
+        value: /app/server/data/freeapi.db
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: UNIFIED_API_KEY
+        generateValue: true
+      - key: API_PUBLIC_URL
+        fromService:
+          type: web
+          name: freellmapi-api
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: DASHBOARD_ORIGINS
+        fromService:
+          type: web
+          name: freellmapi-dashboard
+          envVarKey: DASHBOARD_PUBLIC_URL
+
+  - type: web
+    name: freellmapi-dashboard
+    runtime: static
+    buildCommand: npm ci && npm run build -w client
+    staticPublishPath: ./client/dist
+    envVars:
+      - key: SKIP_INSTALL_DEPS
+        value: "true"
+      - key: DASHBOARD_PUBLIC_URL
+        fromService:
+          type: web
+          name: freellmapi-dashboard
+          envVarKey: RENDER_EXTERNAL_URL
+      - key: VITE_API_BASE_URL
+        fromService:
+          type: web
+          name: freellmapi-api
+          envVarKey: API_PUBLIC_URL
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

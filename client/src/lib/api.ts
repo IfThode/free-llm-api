@@ -1,5 +1,26 @@
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
+const API_ORIGIN = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
 const TOKEN_KEY = 'freellmapi_dashboard_token';
+
+/** Build a dashboard or proxy request URL for same-origin and split deployments. */
+export function apiUrl(path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${API_ORIGIN}${BASE}${normalizedPath}`;
+}
+
+/** Base URL shown in snippets for clients that connect to the LLM proxy. */
+export function apiBaseUrl(): string {
+  return `${apiOrigin()}${BASE}/v1`;
+}
+
+/** Bare API origin used by Anthropic and agent connection snippets. */
+export function apiOrigin(): string {
+  if (API_ORIGIN) return API_ORIGIN;
+  if (import.meta.env.DEV) {
+    return `http://${window.location.hostname}:${__SERVER_PORT__}`;
+  }
+  return window.location.origin;
+}
 
 // Dashboard session token (#35). Stored in localStorage; sent as a Bearer on
 // every /api request and cleared on a 401.
@@ -32,7 +53,7 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetch(apiUrl(path), {
     // `...options` first so an explicit method/body/signal applies, but headers
     // are merged last — otherwise an options.headers would clobber the
     // Content-Type and Authorization we set here.

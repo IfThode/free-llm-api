@@ -65,6 +65,7 @@ import {
   type FusionPanelEntry,
 } from '@/lib/playground-conversations'
 import { useI18n } from '@/i18n'
+import { apiUrl } from '@/lib/api'
 
 interface FallbackEntry {
   modelDbId: number
@@ -898,9 +899,8 @@ export default function PlaygroundPage() {
       const controller = new AbortController()
       abortRef.current = controller
 
-      const base = import.meta.env.BASE_URL.replace(/\/$/, '')
       const start = Date.now()
-      const res = await fetch(`${base}/v1/chat/completions`, {
+      const res = await fetch(apiUrl('/v1/chat/completions'), {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
